@@ -1,4 +1,4 @@
-// Rastreador de acessos ao vetor, usado pelos runners de C e de Rust.
+// Rastreador de acessos ao vetor, usado pelos runners de C, Rust e Blood.
 //
 // Como funciona: o vetor mora numa região própria de memória (mmap), com uma
 // página de guarda antes e outra depois. Durante o sort a região inteira fica
@@ -296,7 +296,7 @@ void vt_dump(void) {
     out_flush();
 }
 
-// ---------- utilitários compartilhados (mesma sequência nas duas linguagens) ----------
+// ---------- utilitários compartilhados (mesma sequência em todas as linguagens; o runner_py.py tem uma cópia) ----------
 
 static uint32_t rng;
 

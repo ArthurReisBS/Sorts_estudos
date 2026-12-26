@@ -8,7 +8,9 @@ use std::sync::Arc;
 use std::time::Instant;
 
 const PADROES: [&str; 5] = ["aleatório", "crescente", "decrescente", "quase ordenado", "poucos valores"];
-const LANGS: [Lang; 2] = [Lang::C, Lang::Rust];
+const LANGS: [Lang; 4] = Lang::TODAS;
+/// quantas linguagens cabem ao mesmo tempo na animação
+const MAX_PAINEIS: usize = 4;
 
 const COR_BARRA: Color32 = Color32::from_rgb(110, 130, 160);
 const COR_LEITURA: Color32 = Color32::from_rgb(240, 190, 60);
@@ -16,11 +18,15 @@ const COR_ESCRITA: Color32 = Color32::from_rgb(230, 80, 70);
 const COR_OK: Color32 = Color32::from_rgb(90, 190, 110);
 const COR_C: Color32 = Color32::from_rgb(90, 150, 230);
 const COR_RUST: Color32 = Color32::from_rgb(230, 120, 60);
+const COR_PYTHON: Color32 = Color32::from_rgb(225, 200, 80);
+const COR_BLOOD: Color32 = Color32::from_rgb(215, 65, 95);
 
 fn cor_lang(l: Lang) -> Color32 {
     match l {
         Lang::C => COR_C,
         Lang::Rust => COR_RUST,
+        Lang::Python => COR_PYTHON,
+        Lang::Blood => COR_BLOOD,
     }
 }
 
@@ -44,9 +50,11 @@ enum Estado {
     Erro(String),
 }
 
-/// Um lado da tela (C ou Rust) na animação.
+/// Um quadro da tela (uma linguagem) na animação.
 struct Painel {
     lang: Lang,
+    /// escolhida na barra de cima; as outras não rodam nem aparecem
+    ativo: bool,
     deteccao: Deteccao,
     estado: Estado,
     rastro: Option<Rastro>,
@@ -65,6 +73,7 @@ impl Painel {
     fn novo(lang: Lang) -> Self {
         Self {
             lang,
+            ativo: true,
             deteccao: Deteccao::NaoExiste,
             estado: Estado::Parado,
             rastro: None,
@@ -136,7 +145,20 @@ impl Painel {
             }
             self.pos += 1;
         }
+        // um sort que devolve um vetor novo não escreve no original
+        if self.pos == r.eventos.len() && r.final_.len() == self.vetor.len() {
+            self.vetor.clone_from(&r.final_);
+        }
         self.rastro = Some(r);
+    }
+
+    /// Descarta a execução anterior.
+    fn limpar(&mut self) {
+        self.rastro = None;
+        self.vetor.clear();
+        self.toque.clear();
+        self.estado = Estado::Parado;
+        self.reiniciar();
     }
 
     fn terminou(&self) -> bool {
@@ -166,7 +188,7 @@ pub struct App {
     semente: u32,
     padrao: usize,
     fim_inclusivo: bool,
-    paineis: [Painel; 2],
+    paineis: [Painel; LANGS.len()],
     geracao: u64,
     tocando: bool,
     passo: f64,
@@ -198,7 +220,7 @@ impl App {
             semente: 42,
             padrao: 0,
             fim_inclusivo: true,
-            paineis: [Painel::novo(Lang::C), Painel::novo(Lang::Rust)],
+            paineis: std::array::from_fn(|i| Painel { ativo: i < MAX_PAINEIS, ..Painel::novo(LANGS[i]) }),
             geracao: 0,
             tocando: false,
             passo: 0.0,
@@ -225,7 +247,7 @@ impl App {
         self.raiz.join(lang.pasta()).join(format!("{sort}.{}", lang.ext()))
     }
 
-    /// Lista os sorts que existem em C/ ou Rust/.
+    /// Lista os sorts que existem na pasta de alguma linguagem.
     fn varrer(&mut self) {
         let mut nomes = std::collections::BTreeSet::new();
         for l in LANGS {
@@ -252,14 +274,18 @@ impl App {
     }
 
     fn redetectar(&mut self) {
-        for i in 0..2 {
+        for i in 0..self.paineis.len() {
             let d = self.detectar_sort(&self.selecionado.clone(), self.paineis[i].lang);
             self.paineis[i].deteccao = d;
         }
     }
 
     fn total(&self) -> usize {
-        self.paineis.iter().map(Painel::total).max().unwrap_or(0)
+        self.ativos().map(Painel::total).max().unwrap_or(0)
+    }
+
+    fn ativos(&self) -> impl Iterator<Item = &Painel> {
+        self.paineis.iter().filter(|p| p.ativo)
     }
 
     fn executar(&mut self) {
@@ -276,10 +302,12 @@ impl App {
                 return;
             }
         };
-        for i in 0..2 {
+        for i in 0..self.paineis.len() {
             let p = &mut self.paineis[i];
-            p.rastro = None;
-            p.reiniciar();
+            p.limpar();
+            if !p.ativo {
+                continue;
+            }
             let Deteccao::Ok(assin) = p.deteccao.clone() else {
                 p.estado = Estado::Parado;
                 continue;
@@ -338,10 +366,10 @@ impl App {
     fn receber(&mut self) {
         while let Ok(m) = self.rx.try_recv() {
             match m {
-                Msg::Status { lang, geracao, texto } if geracao == self.geracao => {
+                Msg::Status { lang, geracao, texto } if geracao == self.geracao && self.painel_mut(lang).ativo => {
                     self.painel_mut(lang).estado = Estado::Trabalhando(texto);
                 }
-                Msg::Rastro { lang, geracao, res } if geracao == self.geracao => {
+                Msg::Rastro { lang, geracao, res } if geracao == self.geracao && self.painel_mut(lang).ativo => {
                     let p = self.painel_mut(lang);
                     match res {
                         Ok(r) => {
@@ -443,11 +471,7 @@ impl App {
             });
             if self.selecionado != antes {
                 self.redetectar();
-                for p in &mut self.paineis {
-                    p.rastro = None;
-                    p.estado = Estado::Parado;
-                    p.reiniciar();
-                }
+                self.paineis.iter_mut().for_each(Painel::limpar);
                 self.passo = 0.0;
                 self.tocando = false;
             }
@@ -472,7 +496,25 @@ impl App {
         ui.add_space(4.0);
     }
 
+    /// Um botão por linguagem: pelo menos 1 e no máximo MAX_PAINEIS ligadas.
+    fn ui_linguagens(&mut self, ui: &mut egui::Ui) {
+        ui.label("Linguagens:");
+        let quantas = self.ativos().count();
+        for p in &mut self.paineis {
+            let pode = if p.ativo { quantas > 1 } else { quantas < MAX_PAINEIS };
+            let nome = RichText::new(p.lang.nome()).color(cor_lang(p.lang));
+            let resp = ui
+                .add_enabled(pode, egui::Checkbox::new(&mut p.ativo, nome))
+                .on_disabled_hover_text(if p.ativo { "deixe pelo menos uma linguagem" } else { "o limite de linguagens foi atingido" });
+            if resp.changed() {
+                p.limpar();
+            }
+        }
+        self.passo = self.passo.min(self.total() as f64);
+    }
+
     fn ui_animacao(&mut self, ui: &mut egui::Ui) {
+        ui.horizontal(|ui| self.ui_linguagens(ui));
         let total = self.total();
         ui.horizontal(|ui| {
             if ui.button("⏮").on_hover_text("voltar ao início").clicked() {
@@ -511,27 +553,41 @@ impl App {
             legenda(ui, COR_LEITURA, "leitura");
             legenda(ui, COR_ESCRITA, "escrita");
             legenda(ui, COR_OK, "ordenado no fim");
-            ui.label(RichText::new("· cada acesso ao vetor é um passo; os dois lados andam no mesmo ritmo").weak());
+            ui.label(RichText::new("· cada acesso ao vetor é um passo; todas as linguagens andam no mesmo ritmo").weak());
         });
         ui.separator();
 
         let janela = self.eventos_por_quadro.max(2.0) as usize;
-        ui.columns(2, |cols| {
-            for (i, ui) in cols.iter_mut().enumerate() {
-                ui_painel(ui, &self.paineis[i], janela);
-            }
-        });
+        // até 2 linguagens ficam lado a lado; com 3 ou 4, duas linhas
+        let ativos: Vec<&Painel> = self.ativos().collect();
+        let linhas = ativos.len().div_ceil(2);
+        let espaco = ui.spacing().item_spacing.y;
+        let altura = (ui.available_height() - espaco * (linhas - 1) as f32) / linhas as f32;
+        for dupla in ativos.chunks(2) {
+            ui.allocate_ui(Vec2::new(ui.available_width(), altura), |ui| {
+                ui.columns(dupla.len(), |cols| {
+                    for (ui, p) in cols.iter_mut().zip(dupla) {
+                        ui_painel(ui, p, janela);
+                    }
+                });
+            });
+        }
     }
 
     fn ui_resumo(&mut self, ui: &mut egui::Ui) {
         ui.add_space(4.0);
-        ui.label(RichText::new("C × Rust nesta execução").strong());
+        let ativos: Vec<&Painel> = self.ativos().collect();
+        let titulo = if ativos.len() > 1 {
+            format!("Nesta execução (entre parênteses, a diferença em relação a {})", ativos[0].lang.nome())
+        } else {
+            "Nesta execução".to_string()
+        };
+        ui.label(RichText::new(titulo).strong());
         egui::Grid::new("resumo").striped(true).min_col_width(110.0).show(ui, |ui| {
             ui.label("");
-            for p in &self.paineis {
+            for p in &ativos {
                 ui.label(RichText::new(p.lang.nome()).color(cor_lang(p.lang)).strong());
             }
-            ui.label("diferença");
             ui.end_row();
             let linhas: [(&str, fn(&Painel) -> Option<usize>); 3] = [
                 ("leituras", |p| p.rastro.as_ref().map(|r| r.eventos.iter().filter(|e| !e.escrita).count())),
@@ -540,20 +596,20 @@ impl App {
             ];
             for (nome, f) in linhas {
                 ui.label(nome);
-                let v: Vec<Option<usize>> = self.paineis.iter().map(f).collect();
-                for x in &v {
-                    ui.label(x.map_or("—".to_string(), |x| x.to_string()));
+                let v: Vec<Option<usize>> = ativos.iter().map(|p| f(p)).collect();
+                for (i, x) in v.iter().enumerate() {
+                    ui.label(match (x, v[0]) {
+                        (None, _) => "—".to_string(),
+                        (Some(x), Some(base)) if base > 0 && i > 0 => {
+                            format!("{x} ({:+.0}%)", (*x as f64 / base as f64 - 1.0) * 100.0)
+                        }
+                        (Some(x), _) => x.to_string(),
+                    });
                 }
-                match (v[0], v[1]) {
-                    (Some(c), Some(r)) if c > 0 => {
-                        ui.label(format!("Rust fez {:+.0}% em relação ao C", (r as f64 / c as f64 - 1.0) * 100.0))
-                    }
-                    _ => ui.label(""),
-                };
                 ui.end_row();
             }
             ui.label("resultado");
-            for p in &self.paineis {
+            for p in &ativos {
                 match &p.rastro {
                     Some(r) if r.ordenado => ui.label(RichText::new("ordenou ✔").color(COR_OK)),
                     Some(_) => ui.label(RichText::new("não ordenou ✘").color(COR_ESCRITA)),
@@ -563,7 +619,7 @@ impl App {
             ui.end_row();
         });
         ui.label(
-            RichText::new("Os acessos são contados com o código sem otimização (-O0 / opt-level=0), então mostram o que o seu código pede, não o que a CPU faria depois do compilador otimizar. Para tempo real, use a aba Comparação de tempo.")
+            RichText::new("Os acessos são contados com o código sem otimização (-O0 / opt-level=0 / --opt 0; em Python, na própria lista), então mostram o que o seu código pede, não o que a CPU faria depois do compilador otimizar. Para tempo real, use a aba Comparação de tempo.")
                 .weak()
                 .small(),
         );
@@ -571,6 +627,7 @@ impl App {
     }
 
     fn ui_comparacao(&mut self, ui: &mut egui::Ui) {
+        let mut ver_tudo = false;
         ui.horizontal_wrapped(|ui| {
             ui.label("Tamanhos (N):");
             ui.add(egui::TextEdit::singleline(&mut self.tamanhos).desired_width(220.0));
@@ -589,7 +646,8 @@ impl App {
             if ui.add_enabled(livre && !self.medidas.is_empty(), egui::Button::new("Limpar")).clicked() {
                 self.medidas.clear();
             }
-            ui.checkbox(&mut self.escala_log, "escala log");
+            // na outra escala os limites do zoom não valem mais
+            ver_tudo = ui.checkbox(&mut self.escala_log, "escala log").changed();
         });
         if let Some(s) = &self.medindo {
             ui.horizontal(|ui| {
@@ -601,11 +659,28 @@ impl App {
             ui.colored_label(COR_ESCRITA, format!("não consegui preparar o rastreador: {e}"));
         }
         ui.label(
-            RichText::new("Compilado com otimização e o mesmo LLVM nas duas linguagens (C com clang -O3, Rust com opt-level=3). Cada ponto é a mediana das repetições, com a mesma entrada nas duas linguagens.")
+            RichText::new("C (clang -O3), Rust (opt-level=3) e Blood (--opt 3) são compilados com otimização, todos com LLVM; Python roda no interpretador. Cada ponto é a mediana das repetições, com a mesma entrada em todas as linguagens.")
                 .weak()
                 .small(),
         );
         ui.separator();
+
+        let mut zoom = 1.0f32;
+        ui.horizontal(|ui| {
+            ui.label("Zoom:");
+            if ui.button("−").on_hover_text("afastar").clicked() {
+                zoom = 1.0 / 1.4;
+            }
+            if ui.button("+").on_hover_text("aproximar").clicked() {
+                zoom = 1.4;
+            }
+            ver_tudo |= ui.button("ver tudo").on_hover_text("volta ao gráfico inteiro (ou dois cliques nele)").clicked();
+            ui.label(
+                RichText::new("roda do mouse: zoom · Shift + roda: só no eixo N · arrastar: mover · arrastar com o botão direito: zoom na área")
+                    .weak()
+                    .small(),
+            );
+        });
 
         let altura = (ui.available_height() * 0.55).max(200.0);
         let log = self.escala_log;
@@ -613,16 +688,35 @@ impl App {
         Plot::new("tempos")
             .legend(Legend::default())
             .height(altura)
+            .allow_scroll(false) // a roda dá zoom, em vez de mover o gráfico
             .x_axis_label(if log { "log10(N)" } else { "N" })
             .y_axis_label(if log { "log10(tempo em ms)" } else { "tempo (ms)" })
             .show(ui, |pu| {
+                if ver_tudo {
+                    pu.set_auto_bounds(true);
+                } else if zoom != 1.0 {
+                    let centro = pu.plot_bounds().center();
+                    pu.zoom_bounds(Vec2::splat(zoom), centro);
+                } else if pu.response().hovered() {
+                    // com Shift, o egui entrega a rolagem no eixo x
+                    let (roda, shift) = pu.ctx().input(|i| (i.smooth_scroll_delta, i.modifiers.shift));
+                    let fator = ((roda.x + roda.y) / 200.0).exp();
+                    if fator != 1.0 {
+                        pu.zoom_bounds_around_hovered(Vec2::new(fator, if shift { 1.0 } else { fator }));
+                    }
+                }
                 for m in &self.medidas {
                     let Ok(med) = &m.res else { continue };
                     let pts: Vec<[f64; 2]> =
                         med.pontos.iter().map(|p| [tf(p.n as f64), tf(p.mediana_ns as f64 / 1e6)]).collect();
                     let nome = format!("{} ({})", m.sort, m.lang.nome());
                     let cor = cor_sort(&m.sort, m.lang, &self.sorts);
-                    let estilo = if m.lang == Lang::C { egui_plot::LineStyle::Solid } else { egui_plot::LineStyle::dotted_dense() };
+                    let estilo = match m.lang {
+                        Lang::C => egui_plot::LineStyle::Solid,
+                        Lang::Rust => egui_plot::LineStyle::dotted_dense(),
+                        Lang::Python => egui_plot::LineStyle::Dashed { length: 14.0 },
+                        Lang::Blood => egui_plot::LineStyle::dashed_dense(),
+                    };
                     pu.line(Line::new(nome.clone(), PlotPoints::from(pts.clone())).color(cor).width(2.0).style(estilo));
                     pu.points(Points::new(nome, PlotPoints::from(pts)).color(cor).radius(3.0));
                 }
@@ -630,9 +724,9 @@ impl App {
         ui.separator();
 
         ui.horizontal_top(|ui| {
-            ui.vertical(|ui| self.ui_tabela_tempos(ui));
-            ui.separator();
             ui.vertical(|ui| self.ui_legenda_linhas(ui));
+            ui.separator();
+            ui.vertical(|ui| self.ui_tabela_tempos(ui));
         });
     }
 
@@ -640,14 +734,12 @@ impl App {
     fn ui_legenda_linhas(&self, ui: &mut egui::Ui) {
         ui.label(RichText::new("Linhas do gráfico").strong());
         let neutra = ui.visuals().text_color();
-        ui.horizontal(|ui| {
-            amostra_linha(ui, neutra, Lang::C);
-            ui.label("C: linha cheia");
-        });
-        ui.horizontal(|ui| {
-            amostra_linha(ui, neutra, Lang::Rust);
-            ui.label("Rust: pontilhada");
-        });
+        for (l, estilo) in LANGS.into_iter().zip(["linha cheia", "pontilhada", "traços longos", "traços curtos"]) {
+            ui.horizontal(|ui| {
+                amostra_linha(ui, neutra, l);
+                ui.label(format!("{}: {estilo}", l.nome()));
+            });
+        }
         let mut sorts: Vec<&String> = Vec::new();
         for m in &self.medidas {
             if m.res.is_ok() && !sorts.contains(&&m.sort) {
@@ -660,7 +752,7 @@ impl App {
         sorts.sort();
         ui.add_space(6.0);
         egui::Grid::new("legenda_linhas").spacing([12.0, 4.0]).show(ui, |ui| {
-            for h in ["sort", "C", "Rust"] {
+            for h in ["sort"].into_iter().chain(LANGS.map(Lang::nome)) {
                 ui.label(RichText::new(h).strong());
             }
             ui.end_row();
@@ -679,20 +771,23 @@ impl App {
     }
 
     fn ui_tabela_tempos(&self, ui: &mut egui::Ui) {
-        egui::ScrollArea::vertical().show(ui, |ui| {
+        egui::ScrollArea::both().show(ui, |ui| {
             let mut sorts: Vec<&String> = self.medidas.iter().map(|m| &m.sort).collect();
             sorts.dedup();
             sorts.sort();
             sorts.dedup();
-            egui::Grid::new("tabela").striped(true).min_col_width(90.0).show(ui, |ui| {
-                for h in ["sort", "N", "C (ms)", "Rust (ms)", "Rust ÷ C", ""] {
+            egui::Grid::new("tabela").striped(true).min_col_width(70.0).show(ui, |ui| {
+                let tempos = LANGS.map(|l| format!("{} (ms)", l.nome()));
+                let razoes = LANGS[1..].iter().map(|l| format!("{} ÷ C", l.nome()));
+                for h in ["sort".to_string(), "N".to_string()].into_iter().chain(tempos).chain(razoes) {
                     ui.label(RichText::new(h).strong());
                 }
+                ui.label("");
                 ui.end_row();
                 for s in sorts {
                     let pega = |l: Lang| self.medidas.iter().find(|m| &m.sort == s && m.lang == l).map(|m| &m.res);
-                    let (c, r) = (pega(Lang::C), pega(Lang::Rust));
-                    let mut ns: Vec<usize> = [c, r]
+                    let res = LANGS.map(pega);
+                    let mut ns: Vec<usize> = res
                         .iter()
                         .flatten()
                         .filter_map(|x| x.as_ref().ok())
@@ -706,25 +801,28 @@ impl App {
                     for &n in &ns {
                         ui.label(s.as_str());
                         ui.label(n.to_string());
-                        let (pc, pr) = (ponto(c, n), ponto(r, n));
-                        for p in [pc, pr] {
+                        let pontos = res.map(|r| ponto(r, n));
+                        for p in pontos {
                             match p {
                                 Some(p) => ui.label(format!("{:.3}", p.mediana_ns as f64 / 1e6)),
                                 None => ui.label("—"),
                             };
                         }
-                        match (pc, pr) {
-                            (Some(a), Some(b)) if a.mediana_ns > 0 => {
-                                let x = b.mediana_ns as f64 / a.mediana_ns as f64;
-                                let cor = if x <= 1.0 { COR_RUST } else { COR_C };
-                                ui.colored_label(cor, format!("{x:.2}×"))
-                            }
-                            _ => ui.label(""),
-                        };
-                        let ruins: Vec<&str> = [(pc, "C"), (pr, "Rust")]
-                            .iter()
-                            .filter(|(p, _)| p.is_some_and(|p| !p.ok))
-                            .map(|(_, l)| *l)
+                        for (l, p) in LANGS.into_iter().zip(pontos).skip(1) {
+                            match (pontos[0], p) {
+                                (Some(a), Some(b)) if a.mediana_ns > 0 => {
+                                    let x = b.mediana_ns as f64 / a.mediana_ns as f64;
+                                    let cor = if x <= 1.0 { cor_lang(l) } else { COR_C };
+                                    ui.colored_label(cor, format!("{x:.2}×"))
+                                }
+                                _ => ui.label(""),
+                            };
+                        }
+                        let ruins: Vec<&str> = LANGS
+                            .into_iter()
+                            .zip(pontos)
+                            .filter(|(_, p)| p.is_some_and(|p| !p.ok))
+                            .map(|(l, _)| l.nome())
                             .collect();
                         if ruins.is_empty() {
                             ui.label("");
@@ -734,7 +832,7 @@ impl App {
                         ui.end_row();
                     }
                     // problemas (não compilou, panic, tempo esgotado)
-                    for (x, l) in [(c, Lang::C), (r, Lang::Rust)] {
+                    for (x, l) in res.into_iter().zip(LANGS) {
                         let msg = match x {
                             Some(Err(e)) => Some(e.lines().take(3).collect::<Vec<_>>().join(" ")),
                             Some(Ok(m)) => m.problema.clone(),
@@ -753,15 +851,25 @@ impl App {
     }
 }
 
-/// Um pedaço de linha no estilo do gráfico: cheia para C, pontilhada para Rust.
+/// Um pedaço de linha no estilo que a linguagem tem no gráfico.
 fn amostra_linha(ui: &mut egui::Ui, cor: Color32, lang: Lang) {
     let (r, _) = ui.allocate_exact_size(Vec2::new(40.0, 14.0), Sense::hover());
     let (a, b) = (r.left_center(), r.right_center());
     let p = ui.painter();
-    if lang == Lang::C {
-        p.line_segment([a, b], Stroke::new(2.0, cor));
-    } else {
-        p.extend(egui::Shape::dotted_line(&[a, b], cor, 4.0, 1.3));
+    let traco = Stroke::new(2.0, cor);
+    match lang {
+        Lang::C => {
+            p.line_segment([a, b], traco);
+        }
+        Lang::Rust => {
+            p.extend(egui::Shape::dotted_line(&[a, b], cor, 4.0, 1.3));
+        }
+        Lang::Python => {
+            p.extend(egui::Shape::dashed_line(&[a, b], traco, 14.0, 9.0));
+        }
+        Lang::Blood => {
+            p.extend(egui::Shape::dashed_line(&[a, b], traco, 5.0, 3.0));
+        }
     }
     p.circle_filled(r.center(), 3.0, cor);
 }
@@ -780,11 +888,16 @@ fn legenda(ui: &mut egui::Ui, cor: Color32, texto: &str) {
     ui.label(texto);
 }
 
-/// Cor estável por sort; C e Rust do mesmo sort ficam em tons próximos.
+/// Cor estável por sort; as linguagens do mesmo sort ficam em tons próximos.
 fn cor_sort(sort: &str, lang: Lang, todos: &[String]) -> Color32 {
     let i = todos.iter().position(|s| s == sort).unwrap_or(0);
     let h = (i as f32 * 0.137) % 1.0;
-    let (s, v) = if lang == Lang::C { (0.65, 0.95) } else { (0.85, 0.75) };
+    let (s, v) = match lang {
+        Lang::C => (0.65, 0.95),
+        Lang::Rust => (0.85, 0.75),
+        Lang::Python => (0.35, 1.0),
+        Lang::Blood => (1.0, 0.55),
+    };
     egui::ecolor::Hsva::new(h, s, v, 1.0).into()
 }
 

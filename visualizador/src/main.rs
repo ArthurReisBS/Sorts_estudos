@@ -36,7 +36,7 @@ fn verificar_tudo(raiz: &std::path::Path, build: PathBuf) {
         Ok(c) => c,
         Err(e) => return eprintln!("não consegui preparar o rastreador:\n{e}"),
     };
-    for lang in [Lang::C, Lang::Rust] {
+    for lang in Lang::TODAS {
         let Ok(rd) = std::fs::read_dir(raiz.join(lang.pasta())) else { continue };
         let mut arquivos: Vec<PathBuf> = rd.flatten().map(|e| e.path()).filter(|p| p.extension().is_some_and(|x| x == lang.ext())).collect();
         arquivos.sort();
@@ -67,7 +67,7 @@ fn verificar_tudo(raiz: &std::path::Path, build: PathBuf) {
                     }
                 },
             };
-            println!("{:<5} {:<15} {linha}", lang.nome(), nome);
+            println!("{:<6} {:<15} {linha}", lang.nome(), nome);
         }
     }
 }
